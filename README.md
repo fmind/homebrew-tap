@@ -24,7 +24,7 @@ brew install fmind/tap/supagents
 
 > **macOS note**: Binaries are static and not Apple-notarized.
 >
-> If Gatekeeper blocks a first run, verify build provenance with `gh attestation verify "$(brew --cache --cask fmind/tap/<tool>)" -R fmind/<repo>`.
+> If Gatekeeper blocks a first run, verify build provenance in [Security](#security) first.
 >
 > Then allow the binary in _System Settings > Privacy & Security_, or clear quarantine with `xattr -d com.apple.quarantine "$(brew --prefix)/bin/<tool>"`.
 
@@ -42,6 +42,16 @@ Cask definitions under `Casks/` are generated automatically by GoReleaser on eac
 Open issues or pull requests in the upstream tool repository rather than editing `Casks/` directly.
 
 ## Security
+
+Every release archive ships with a GitHub SLSA build provenance attestation.
+
+Verify a cached cask archive with the [GitHub CLI](https://cli.github.com/), replacing `<tool>` (`bf`, `fmind`, `supagents`), `<repo>` (`brain-framework`, `cli`, `supagents`), and `<version>`:
+
+```bash
+gh attestation verify "$(brew --cache --cask fmind/tap/<tool>)" \
+  --repo fmind/<repo> --deny-self-hosted-runners \
+  --signer-workflow fmind/<repo>/.github/workflows/cd.yml --source-ref refs/tags/v<version>
+```
 
 Report vulnerabilities via the [security policy](https://github.com/fmind/homebrew-tap/security/policy).
 
