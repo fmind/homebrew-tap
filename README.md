@@ -1,22 +1,8 @@
 # fmind/homebrew-tap
 
-Homebrew tap for [fmind](https://www.fmind.dev/) command-line tools on macOS and Linux.
+Homebrew tap for [fmind](https://www.fmind.dev/) command-line tools on macOS and Linux (`arm64` and `amd64`).
 
-Cask definitions under `Casks/` are generated and updated automatically by GoReleaser on each tagged release.
-
-## Install
-
-```bash
-brew install fmind/tap/bf
-brew install fmind/tap/fmind
-brew install fmind/tap/supagents
-```
-
-## Upgrade
-
-```bash
-brew upgrade fmind/tap/<tool>
-```
+Windows users can install `fmind` and `supagents` through the [fmind Scoop bucket](https://github.com/fmind/scoop-bucket) (`bf` supports macOS and Linux only).
 
 ## Available tools
 
@@ -26,7 +12,34 @@ brew upgrade fmind/tap/<tool>
 | `fmind`     | [fmind/cli](https://github.com/fmind/cli)                         | Read Médéric Hurier's portfolio and daily tech news from the terminal, or bridge its MCP server |
 | `supagents` | [fmind/supagents](https://github.com/fmind/supagents)             | Compile shared Markdown subagent roles across AI coding tools                                   |
 
-> **macOS note**: Binaries are built statically without Apple notarization. If Gatekeeper blocks a first run, allow the binary in _System Settings > Privacy & Security_ or clear quarantine with `xattr -dr com.apple.quarantine "$(brew --prefix)/Caskroom/<tool>"`.
+## Install
+
+Requires Homebrew 7.0.11 or later. Run `brew update` first if you disable auto-updates.
+
+```bash
+brew install fmind/tap/bf
+brew install fmind/tap/fmind
+brew install fmind/tap/supagents
+```
+
+> **macOS note**: Binaries are static and not Apple-notarized.
+>
+> If Gatekeeper blocks a first run, verify build provenance with `gh attestation verify "$(brew --cache --cask fmind/tap/<tool>)" -R fmind/<repo>`.
+>
+> Then allow the binary in _System Settings > Privacy & Security_, or clear quarantine with `xattr -d com.apple.quarantine "$(brew --prefix)/bin/<tool>"`.
+
+## Upgrade and uninstall
+
+```bash
+brew upgrade fmind/tap/<tool>
+brew uninstall fmind/tap/<tool>
+```
+
+## Maintenance
+
+Cask definitions under `Casks/` are generated automatically by GoReleaser on each tagged release.
+
+Open issues or pull requests in the upstream tool repository rather than editing `Casks/` directly.
 
 ## Security
 
