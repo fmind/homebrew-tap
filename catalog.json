@@ -1,0 +1,17 @@
+{
+  "bf": {
+    "repo": "fmind/brain-framework",
+    "homepage": "https://github.com/fmind/brain-framework",
+    "description": "Turn a regular Git folder into a living second brain that you own forever"
+  },
+  "fmind": {
+    "repo": "fmind/cli",
+    "homepage": "https://www.fmind.dev/",
+    "description": "Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server"
+  },
+  "supagents": {
+    "repo": "fmind/supagents",
+    "homepage": "https://github.com/fmind/supagents",
+    "description": "Compile shared Markdown subagent roles across AI coding tools"
+  }
+}

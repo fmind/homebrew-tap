@@ -1,0 +1,290 @@
+package tap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// ValidateRepo validates catalog.json, all Casks/ files, Ruby syntax when available, and update.yml tool options.
+func ValidateRepo(ctx context.Context, root string) error {
+	rootFS, err := os.OpenRoot(root)
+	if err != nil {
+		return fmt.Errorf("open repo root %q: %w", root, err)
+	}
+	defer func() { _ = rootFS.Close() }()
+
+	if err := validateRootEntries(rootFS); err != nil {
+		return err
+	}
+
+	cat, err := LoadCatalog(rootFS)
+	if err != nil {
+		return err
+	}
+	if err := validateCasksDir(ctx, root, rootFS, cat); err != nil {
+		return err
+	}
+	return validateWorkflowOptions(rootFS, cat)
+}
+
+func validateRootEntries(rootFS *os.Root) error {
+	dir, err := rootFS.Open(".")
+	if err != nil {
+		return fmt.Errorf("open repository root: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return fmt.Errorf("read repository root: %w", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		switch {
+		case lower == "formula" || lower == "homebrewformula":
+			return fmt.Errorf("unexpected Formula path %q under repository root", name)
+		case lower == "casks" && name != "Casks":
+			return fmt.Errorf("unexpected case-variant Casks path %q under repository root", name)
+		case strings.HasSuffix(lower, ".rb"):
+			return fmt.Errorf("unexpected root Ruby file %q under repository root", name)
+		}
+	}
+	return nil
+}
+
+func validateCasksDir(ctx context.Context, root string, rootFS *os.Root, cat Catalog) error {
+	info, err := rootFS.Lstat("Casks")
+	if err != nil {
+		return fmt.Errorf("stat Casks: %w", err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("cask directory Casks must be a regular directory")
+	}
+	dir, err := rootFS.Open("Casks")
+	if err != nil {
+		return fmt.Errorf("open Casks: %w", err)
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return fmt.Errorf("read Casks directory: %w", err)
+	}
+
+	gotFiles := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		rel := "Casks/" + name
+		einfo, lerr := rootFS.Lstat(rel)
+		if lerr != nil {
+			return fmt.Errorf("stat %s: %w", rel, lerr)
+		}
+		if !einfo.Mode().IsRegular() {
+			return fmt.Errorf("%s must be a regular non-symlink file", rel)
+		}
+		gotFiles = append(gotFiles, name)
+	}
+	slices.Sort(gotFiles)
+
+	wantFiles := make([]string, 0, len(cat))
+	for tool := range cat {
+		wantFiles = append(wantFiles, tool+".rb")
+	}
+	slices.Sort(wantFiles)
+
+	if !slices.Equal(gotFiles, wantFiles) {
+		return fmt.Errorf("cask entries %v do not match catalog %v", gotFiles, wantFiles)
+	}
+
+	rubyPath, rubyErr := exec.LookPath("ruby")
+	if rubyErr != nil && os.Getenv("CI") == "true" {
+		return errors.New("ruby is required in CI to syntax-check casks")
+	}
+
+	for _, tool := range slices.Sorted(maps.Keys(cat)) {
+		rel := "Casks/" + tool + ".rb"
+		data, rerr := readRegularFileBounded(rootFS, rel, maxMetadataBytes)
+		if rerr != nil {
+			return fmt.Errorf("read %s: %w", rel, rerr)
+		}
+		if _, _, verr := ValidateCaskBytes(tool, cat[tool], data); verr != nil {
+			return fmt.Errorf("%s: %w", rel, verr)
+		}
+		if rubyErr == nil {
+			absPath := filepath.Join(root, "Casks", tool+".rb")
+			cmd := exec.CommandContext(ctx, rubyPath, "-c", "--", absPath) //nolint:gosec // Fixed ruby interpreter from LookPath syntax-checking validated cask file.
+			if out, cerr := cmd.CombinedOutput(); cerr != nil {
+				return fmt.Errorf("ruby syntax check failed for %s: %w: %s", rel, cerr, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
+}
+
+func validateWorkflowOptions(rootFS *os.Root, cat Catalog) error {
+	const wfPath = ".github/workflows/update.yml"
+	data, err := readRegularFileBounded(rootFS, wfPath, maxMetadataBytes)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", wfPath, err)
+	}
+	opts, err := parseUpdateWorkflowToolOptions(string(data))
+	if err != nil {
+		return fmt.Errorf("%s: %w", wfPath, err)
+	}
+	want := slices.Sorted(maps.Keys(cat))
+	if !slices.Equal(opts, want) {
+		return fmt.Errorf("%s inputs.tool.options %v do not match catalog tools %v", wfPath, opts, want)
+	}
+	return nil
+}
+
+type yamlFrame struct {
+	key    string
+	indent int
+}
+
+func parseUpdateWorkflowToolOptions(content string) ([]string, error) {
+	var stack []yamlFrame
+	optionsIndent := -1
+	var opts []string
+
+	for raw := range strings.SplitSeq(content, "\n") {
+		indent, trimmed, skip := trimYAMLLine(raw)
+		if skip {
+			continue
+		}
+		if optionsIndent >= 0 {
+			if indent < optionsIndent || (indent == optionsIndent && !strings.HasPrefix(trimmed, "-")) {
+				break
+			}
+			item, ok := parseYAMLSequenceItem(trimmed)
+			if !ok {
+				return nil, fmt.Errorf("unexpected line in inputs.tool.options: %q", trimmed)
+			}
+			opts = append(opts, item)
+			continue
+		}
+		stack = popYAMLFrames(stack, indent)
+		key, val, ok := splitYAMLMappingLine(trimmed)
+		if !ok || strings.HasPrefix(trimmed, "-") {
+			continue
+		}
+		stack = append(stack, yamlFrame{key: key, indent: indent})
+		if matchYAMLPath(stack, "on", "workflow_dispatch", "inputs", "tool", "options") {
+			if val != "" {
+				return parseYAMLFlowList(val)
+			}
+			optionsIndent = indent
+		}
+	}
+	if len(opts) == 0 {
+		return nil, errors.New("missing workflow_dispatch inputs.tool.options")
+	}
+	return opts, nil
+}
+
+func trimYAMLLine(raw string) (indent int, trimmed string, skip bool) {
+	line := strings.TrimRight(raw, "\r")
+	trimmed = strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return 0, "", true
+	}
+	return len(line) - len(strings.TrimLeft(line, " ")), trimmed, false
+}
+
+func popYAMLFrames(stack []yamlFrame, indent int) []yamlFrame {
+	for len(stack) > 0 && indent <= stack[len(stack)-1].indent {
+		stack = stack[:len(stack)-1]
+	}
+	return stack
+}
+
+func matchYAMLPath(stack []yamlFrame, want ...string) bool {
+	if len(stack) != len(want) {
+		return false
+	}
+	for i, k := range want {
+		if stack[i].key != k {
+			return false
+		}
+	}
+	return true
+}
+
+func splitYAMLMappingLine(trimmed string) (key, val string, ok bool) {
+	rawKey, rest, found := strings.Cut(trimmed, ":")
+	if !found {
+		return "", "", false
+	}
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return "", "", false
+	}
+	key = unquoteYAMLScalar(strings.TrimSpace(rawKey))
+	val = stripYAMLComment(strings.TrimSpace(rest))
+	return key, val, key != ""
+}
+
+func parseYAMLSequenceItem(trimmed string) (string, bool) {
+	if !strings.HasPrefix(trimmed, "-") {
+		return "", false
+	}
+	rest := trimmed[1:]
+	if rest == "" || (rest[0] != ' ' && rest[0] != '\t') {
+		return "", false
+	}
+	item := unquoteYAMLScalar(stripYAMLComment(strings.TrimSpace(rest)))
+	return item, item != ""
+}
+
+func parseYAMLFlowList(val string) ([]string, error) {
+	if !strings.HasPrefix(val, "[") || !strings.HasSuffix(val, "]") {
+		return nil, fmt.Errorf("expected YAML flow sequence for options, got %q", val)
+	}
+	inner := strings.TrimSpace(val[1 : len(val)-1])
+	if inner == "" {
+		return nil, errors.New("empty workflow_dispatch inputs.tool.options")
+	}
+	var opts []string
+	for part := range strings.SplitSeq(inner, ",") {
+		item := unquoteYAMLScalar(strings.TrimSpace(part))
+		if item == "" {
+			return nil, fmt.Errorf("empty item in flow sequence %q", val)
+		}
+		opts = append(opts, item)
+	}
+	return opts, nil
+}
+
+func stripYAMLComment(s string) string {
+	var quote byte
+	for i := range len(s) {
+		ch := s[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quote = ch
+			continue
+		}
+		if ch == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func unquoteYAMLScalar(s string) string {
+	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+		return s[1 : len(s)-1]
+	}
+	return s
+}

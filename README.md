@@ -8,11 +8,11 @@ Windows users can install `fmind` and `supagents` through the [fmind Scoop bucke
 
 ## Available tools
 
-| Cask        | Repository                                                        | Description                                                                                     |
-| :---------- | :---------------------------------------------------------------- | :---------------------------------------------------------------------------------------------- |
-| `bf`        | [fmind/brain-framework](https://github.com/fmind/brain-framework) | Turn a regular Git folder into a living second brain that you own forever                       |
-| `fmind`     | [fmind/cli](https://github.com/fmind/cli)                         | Read Médéric Hurier's portfolio and daily tech news from the terminal, or bridge its MCP server |
-| `supagents` | [fmind/supagents](https://github.com/fmind/supagents)             | Compile shared Markdown subagent roles across AI coding tools                                   |
+| Cask        | Repository                                                        | Description                                                                   |
+| :---------- | :---------------------------------------------------------------- | :---------------------------------------------------------------------------- |
+| `bf`        | [fmind/brain-framework](https://github.com/fmind/brain-framework) | Turn a regular Git folder into a living second brain that you own forever     |
+| `fmind`     | [fmind/cli](https://github.com/fmind/cli)                         | Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server |
+| `supagents` | [fmind/supagents](https://github.com/fmind/supagents)             | Compile shared Markdown subagent roles across AI coding tools                 |
 
 ## Install
 
@@ -52,7 +52,7 @@ brew untap fmind/tap # optional: remove the tap
 
 ## Maintenance
 
-Cask definitions under `Casks/` are updated automatically by a verified GitHub Actions workflow on each stable release.
+Cask definitions under `Casks/` are updated automatically from [catalog.json](catalog.json) by a verified GitHub Actions workflow on each stable release.
 
 Issues are disabled on this repository. Open tool issues and feature pull requests in the upstream repository listed in [Available tools](#available-tools) rather than editing `Casks/` here.
 
