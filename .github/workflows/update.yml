@@ -1,0 +1,338 @@
+# yaml-language-server: $schema=https://www.schemastore.org/github-workflow.json
+# Docs: https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax
+name: Update cask
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: Homebrew cask to update
+        required: true
+        type: choice
+        options:
+          - bf
+          - fmind
+          - supagents
+      tag:
+        description: Expected release tag (defaults to latest stable)
+        required: false
+        type: string
+permissions: {}
+defaults:
+  run:
+    shell: bash
+concurrency:
+  group: update-${{ inputs.tool }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    name: Verify release archives
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.target.outputs.skip }}
+      tag: ${{ steps.target.outputs.tag }}
+      version: ${{ steps.target.outputs.version }}
+      hash_darwin_arm64: ${{ steps.verify.outputs.hash_darwin_arm64 }}
+      hash_darwin_amd64: ${{ steps.verify.outputs.hash_darwin_amd64 }}
+      hash_linux_arm64: ${{ steps.verify.outputs.hash_linux_arm64 }}
+      hash_linux_amd64: ${{ steps.verify.outputs.hash_linux_amd64 }}
+    steps:
+      - name: Resolve target release
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TOOL: ${{ inputs.tool }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "refusing to run update outside refs/heads/main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+          case "$INPUT_TOOL" in
+            bf) upstream="fmind/brain-framework" ;;
+            fmind) upstream="fmind/cli" ;;
+            supagents) upstream="fmind/supagents" ;;
+            *)
+              echo "unsupported tool: $INPUT_TOOL" >&2
+              exit 1
+              ;;
+          esac
+          refs="$(gh api --paginate "repos/${upstream}/git/matching-refs/tags/v" --jq '.[].ref')"
+          latest="$(
+            printf '%s\n' "$refs" \
+              | sed 's|^refs/tags/||' \
+              | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' \
+              | LC_ALL=C sort -V \
+              | tail -n 1
+          )"
+          if [ -z "$latest" ]; then
+            echo "failed to resolve latest stable tag for ${upstream}" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_TAG" ]; then
+            if [[ ! "$INPUT_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "invalid stable tag: $INPUT_TAG" >&2
+              exit 1
+            fi
+            if [ "$INPUT_TAG" != "$latest" ]; then
+              echo "skipping non-latest tag ${INPUT_TAG} (latest is ${latest})"
+              echo "skip=true" >>"$GITHUB_OUTPUT"
+              exit 0
+            fi
+            tag="$INPUT_TAG"
+          else
+            tag="$latest"
+          fi
+          {
+            echo "skip=false"
+            echo "upstream=${upstream}"
+            echo "tag=${tag}"
+            echo "version=${tag#v}"
+          } >>"$GITHUB_OUTPUT"
+      - name: Verify archives and checksums
+        id: verify
+        if: ${{ steps.target.outputs.skip != 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOL: ${{ inputs.tool }}
+          UPSTREAM: ${{ steps.target.outputs.upstream }}
+          TAG: ${{ steps.target.outputs.tag }}
+          VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          signer_workflow="${UPSTREAM}/.github/workflows/cd.yml"
+          tmp_dir="$(mktemp -d)"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          declare -A hashes
+          for target in darwin_arm64 darwin_amd64 linux_arm64 linux_amd64; do
+            url="https://github.com/${UPSTREAM}/releases/download/${TAG}/${TOOL}_${VERSION}_${target}.tar.gz"
+            archive="${tmp_dir}/${TOOL}_${VERSION}_${target}.tar.gz"
+            curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 --retry 3 --output "$archive" "$url"
+            gh attestation verify "$archive" \
+              --repo "$UPSTREAM" \
+              --deny-self-hosted-runners \
+              --signer-workflow "$signer_workflow" \
+              --source-ref "refs/tags/${TAG}"
+            python3 - "$archive" "$TOOL" <<'PY'
+          import posixpath, sys, tarfile
+
+          archive, tool = sys.argv[1], sys.argv[2]
+          required = {
+              tool,
+              f"completions/{tool}.bash",
+              f"completions/{tool}.zsh",
+              f"completions/{tool}.fish",
+          }
+          found = set()
+          with tarfile.open(archive, "r:gz") as tf:
+              for m in tf.getmembers():
+                  if m.issym() or m.islnk() or not (m.isfile() or m.isdir()):
+                      sys.exit(f"disallowed tar member type {m.name!r} in {archive}")
+                  raw = m.name
+                  if raw.startswith("/") or ".." in raw.split("/"):
+                      sys.exit(f"disallowed tar path {raw!r} in {archive}")
+                  norm = posixpath.normpath(raw)
+                  if norm in ("..", ".") or norm.startswith("../"):
+                      if not (m.isdir() and norm == "."):
+                          sys.exit(f"disallowed normalized tar path {raw!r} in {archive}")
+                  elif m.isfile():
+                      found.add(norm)
+          missing = sorted(required - found)
+          if missing:
+              sys.exit(f"missing {missing} in {archive}")
+          PY
+            digest="$(sha256sum "$archive" | awk '{print $1}')"
+            if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "unexpected digest for ${archive}: ${digest}" >&2
+              exit 1
+            fi
+            hashes["$target"]="$digest"
+          done
+          unique="$(printf '%s\n' "${hashes[@]}" | sort -u | wc -l | tr -d ' ')"
+          if [ "$unique" -ne 4 ]; then
+            echo "refusing duplicate hashes across platform archives" >&2
+            exit 1
+          fi
+          {
+            echo "hash_darwin_arm64=${hashes[darwin_arm64]}"
+            echo "hash_darwin_amd64=${hashes[darwin_amd64]}"
+            echo "hash_linux_arm64=${hashes[linux_arm64]}"
+            echo "hash_linux_amd64=${hashes[linux_amd64]}"
+          } >>"$GITHUB_OUTPUT"
+  commit:
+    name: Build and commit verified cask
+    needs: verify
+    if: ${{ github.ref == 'refs/heads/main' && needs.verify.outputs.skip != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # commit verified cask updates via the Contents API
+    steps:
+      - name: Build and validate cask
+        env:
+          TOOL: ${{ inputs.tool }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          HASH_DARWIN_ARM64: ${{ needs.verify.outputs.hash_darwin_arm64 }}
+          HASH_DARWIN_AMD64: ${{ needs.verify.outputs.hash_darwin_amd64 }}
+          HASH_LINUX_ARM64: ${{ needs.verify.outputs.hash_linux_arm64 }}
+          HASH_LINUX_AMD64: ${{ needs.verify.outputs.hash_linux_amd64 }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "refusing to commit cask outside refs/heads/main (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+          case "$TOOL" in
+            bf)
+              upstream="fmind/brain-framework"
+              homepage="https://github.com/fmind/brain-framework"
+              description="Turn a regular Git folder into a living second brain that you own forever"
+              ;;
+            fmind)
+              upstream="fmind/cli"
+              homepage="https://www.fmind.dev/"
+              description="Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server"
+              ;;
+            supagents)
+              upstream="fmind/supagents"
+              homepage="https://github.com/fmind/supagents"
+              description="Compile shared Markdown subagent roles across AI coding tools"
+              ;;
+            *)
+              echo "unsupported tool: $TOOL" >&2
+              exit 1
+              ;;
+          esac
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "${TAG#v}" != "$VERSION" ]; then
+            echo "invalid tag/version pair: ${TAG} / ${VERSION}" >&2
+            exit 1
+          fi
+          for h in "$HASH_DARWIN_ARM64" "$HASH_DARWIN_AMD64" "$HASH_LINUX_ARM64" "$HASH_LINUX_AMD64"; do
+            if [[ ! "$h" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "invalid archive hash: ${h}" >&2
+              exit 1
+            fi
+          done
+          unique="$(printf '%s\n' "$HASH_DARWIN_ARM64" "$HASH_DARWIN_AMD64" "$HASH_LINUX_ARM64" "$HASH_LINUX_AMD64" | sort -u | wc -l | tr -d ' ')"
+          if [ "$unique" -ne 4 ]; then
+            echo "refusing duplicate archive hashes" >&2
+            exit 1
+          fi
+          cask="${RUNNER_TEMP}/${TOOL}.rb"
+          cat >"$cask" <<EOF
+          # This file was generated by update.yml. DO NOT EDIT.
+          cask "${TOOL}" do
+            version "${VERSION}"
+
+            on_macos do
+              on_arm do
+                sha256 "${HASH_DARWIN_ARM64}"
+                url "https://github.com/${upstream}/releases/download/v#{version}/${TOOL}_#{version}_darwin_arm64.tar.gz"
+              end
+              on_intel do
+                sha256 "${HASH_DARWIN_AMD64}"
+                url "https://github.com/${upstream}/releases/download/v#{version}/${TOOL}_#{version}_darwin_amd64.tar.gz"
+              end
+            end
+            on_linux do
+              on_arm do
+                sha256 "${HASH_LINUX_ARM64}"
+                url "https://github.com/${upstream}/releases/download/v#{version}/${TOOL}_#{version}_linux_arm64.tar.gz"
+              end
+              on_intel do
+                sha256 "${HASH_LINUX_AMD64}"
+                url "https://github.com/${upstream}/releases/download/v#{version}/${TOOL}_#{version}_linux_amd64.tar.gz"
+              end
+            end
+
+            name "${TOOL}"
+            desc "${description}"
+            homepage "${homepage}"
+
+            livecheck do
+              skip "Auto-generated on release."
+            end
+
+            binary "${TOOL}"
+            bash_completion "completions/${TOOL}.bash"
+            zsh_completion "completions/${TOOL}.zsh"
+            fish_completion "completions/${TOOL}.fish"
+
+            zap :not_required
+          end
+          EOF
+          ruby -c "$cask" >/dev/null
+      - name: Commit verified cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOL: ${{ inputs.tool }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cask="${RUNNER_TEMP}/${TOOL}.rb"
+          target="Casks/${TOOL}.rb"
+          content="$(base64 -w 0 "$cask")"
+          local_sha="$(git hash-object "$cask")"
+          err_file="$(mktemp)"
+          cur_file="$(mktemp)"
+          old_file="$(mktemp)"
+          trap 'rm -f "$err_file" "$cur_file" "$old_file"' EXIT
+          for attempt in 1 2 3; do
+            args=(-X PUT -f "branch=main" -f "message=chore(${TOOL}): update to ${TAG}" -f "content=${content}")
+            if gh api "repos/${REPO}/contents/${target}?ref=main" >"$cur_file" 2>"$err_file"; then
+              sha="$(jq -er '.sha' "$cur_file")"
+              if [ "$sha" = "$local_sha" ]; then
+                echo "${target} already at ${TAG}"
+                exit 0
+              fi
+              jq -er '.content' "$cur_file" | tr -d '\n' | base64 -d >"$old_file"
+              old_version="$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$old_file")"
+              old_version_count="$(printf '%s\n' "$old_version" | grep -c . || true)"
+              if [ "$old_version_count" -ne 1 ]; then
+                echo "failed to parse existing version in ${target}" >&2
+                exit 1
+              fi
+              highest="$(printf '%s\n%s\n' "$old_version" "$VERSION" | LC_ALL=C sort -V | tail -n 1)"
+              if [ "$old_version" != "$VERSION" ] && [ "$highest" != "$VERSION" ]; then
+                echo "refusing to downgrade ${target} from ${old_version} to ${VERSION}" >&2
+                exit 1
+              fi
+              if [ "$old_version" = "$VERSION" ]; then
+                old_hashes="$(sed -nE 's/^      sha256 "([0-9a-f]{64})"$/\1/p' "$old_file")"
+                new_hashes="$(sed -nE 's/^      sha256 "([0-9a-f]{64})"$/\1/p' "$cask")"
+                old_hash_count="$(printf '%s\n' "$old_hashes" | grep -c . || true)"
+                new_hash_count="$(printf '%s\n' "$new_hashes" | grep -c . || true)"
+                if [ "$old_hash_count" -ne 4 ] || [ "$new_hash_count" -ne 4 ]; then
+                  echo "failed to parse 4 sha256 digests in ${target}" >&2
+                  exit 1
+                fi
+                if [ "$old_hashes" != "$new_hashes" ]; then
+                  echo "refusing to replace hashes for existing version ${VERSION}" >&2
+                  exit 1
+                fi
+              fi
+              args+=(-f "sha=${sha}")
+            elif ! grep -q "HTTP 404" "$err_file"; then
+              cat "$err_file" >&2
+              if [ "$attempt" -lt 3 ] && grep -Eq "HTTP (409|5[0-9]{2})" "$err_file"; then
+                sleep $((attempt * 2))
+                continue
+              fi
+              exit 1
+            fi
+            if gh api "repos/${REPO}/contents/${target}" "${args[@]}" --jq '.commit.sha' 2>"$err_file"; then
+              exit 0
+            fi
+            cat "$err_file" >&2
+            if [ "$attempt" -lt 3 ] && grep -Eq "HTTP (409|5[0-9]{2})" "$err_file"; then
+              sleep $((attempt * 2))
+              continue
+            fi
+            exit 1
+          done
