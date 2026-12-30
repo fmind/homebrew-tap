@@ -4,15 +4,16 @@
 
 [Homebrew](https://brew.sh/) tap for [fmind](https://www.fmind.dev/) command-line tools on macOS and Linux (`arm64` and `amd64`).
 
-Windows users can install `fmind` and `supagents` through the [fmind Scoop bucket](https://github.com/fmind/scoop-bucket) (`bf` supports macOS and Linux only).
+Windows users can install `data-gouv-fr`, `fmind`, and `supagents` through the [fmind Scoop bucket](https://github.com/fmind/scoop-bucket) (`bf` supports macOS and Linux only).
 
 ## Available tools
 
-| Cask        | Repository                                                        | Description                                                                   |
-| :---------- | :---------------------------------------------------------------- | :---------------------------------------------------------------------------- |
-| `bf`        | [fmind/brain-framework](https://github.com/fmind/brain-framework) | Turn a regular Git folder into a living second brain that you own forever     |
-| `fmind`     | [fmind/cli](https://github.com/fmind/cli)                         | Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server |
-| `supagents` | [fmind/supagents](https://github.com/fmind/supagents)             | Compile shared Markdown subagent roles across AI coding tools                 |
+| Cask           | Repository                                                          | Description                                                                   |
+| :------------- | :------------------------------------------------------------------ | :---------------------------------------------------------------------------- |
+| `bf`           | [fmind/brain-framework](https://github.com/fmind/brain-framework)   | Turn a regular Git folder into a living second brain that you own forever     |
+| `data-gouv-fr` | [fmind/data-gouv-fr-uai](https://github.com/fmind/data-gouv-fr-uai) | Search, query, and download French open datasets from data.gouv.fr            |
+| `fmind`        | [fmind/cli](https://github.com/fmind/cli)                           | Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server |
+| `supagents`    | [fmind/supagents](https://github.com/fmind/supagents)               | Compile shared Markdown subagent roles across AI coding tools                 |
 
 ## Install
 
@@ -20,13 +21,14 @@ Requires Homebrew 7.0.11 or later (`zap :not_required` cask syntax). Check your 
 
 ```bash
 brew install fmind/tap/bf
+brew install fmind/tap/data-gouv-fr
 brew install fmind/tap/fmind
 brew install fmind/tap/supagents
 ```
 
 Each cask installs the binary together with `bash`, `zsh`, and `fish` completions.
 
-Confirm the install with `bf --version`, `fmind --version`, or `supagents --version`.
+Confirm the install with `bf --version`, `data-gouv-fr --version`, `fmind --version`, or `supagents --version`.
 
 > **macOS note**: Binaries are standalone Go executables and not Apple-notarized.
 >
@@ -66,6 +68,10 @@ Fetch the archive before installing (`brew fetch --cask fmind/tap/<tool>`), chec
 gh attestation verify "$(brew --cache --cask fmind/tap/bf)" \
   --repo fmind/brain-framework --deny-self-hosted-runners \
   --signer-workflow fmind/brain-framework/.github/workflows/cd.yml --source-ref refs/tags/v<version>
+
+gh attestation verify "$(brew --cache --cask fmind/tap/data-gouv-fr)" \
+  --repo fmind/data-gouv-fr-uai --deny-self-hosted-runners \
+  --signer-workflow fmind/data-gouv-fr-uai/.github/workflows/cd.yml --source-ref refs/tags/v<version>
 
 gh attestation verify "$(brew --cache --cask fmind/tap/fmind)" \
   --repo fmind/cli --deny-self-hosted-runners \

@@ -4,6 +4,11 @@
     "homepage": "https://github.com/fmind/brain-framework",
     "description": "Turn a regular Git folder into a living second brain that you own forever"
   },
+  "data-gouv-fr": {
+    "repo": "fmind/data-gouv-fr-uai",
+    "homepage": "https://github.com/fmind/data-gouv-fr-uai",
+    "description": "Search, query, and download French open datasets from data.gouv.fr"
+  },
   "fmind": {
     "repo": "fmind/cli",
     "homepage": "https://www.fmind.dev/",
