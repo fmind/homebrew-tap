@@ -35,11 +35,20 @@ var (
 	errRedirectPolicy = errors.New("redirect policy violation")
 	errBlockedIP      = errors.New("blocked non-public IP")
 
-	cgnatPrefix     = netip.MustParsePrefix("100.64.0.0/10")
-	benchmarkPrefix = netip.MustParsePrefix("198.18.0.0/15")
-	nat64WellKnown  = netip.MustParsePrefix("64:ff9b::/96")
-	nat64Local      = netip.MustParsePrefix("64:ff9b:1::/48")
-	discardV6       = netip.MustParsePrefix("100::/64")
+	blockedIPPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
 
 	releaseTargets = []string{"darwin_arm64", "darwin_amd64", "linux_arm64", "linux_amd64"}
 )
@@ -269,9 +278,8 @@ func pinnedPublicDialContext(dialer *net.Dialer) func(ctx context.Context, netwo
 			return nil, fmt.Errorf("no IP addresses resolved for %q", host)
 		}
 		for _, rawIP := range ips {
-			ip := rawIP.Unmap()
-			if !isPublicIP(ip) {
-				return nil, fmt.Errorf("%w: %s resolved to %s", errBlockedIP, host, ip)
+			if !isPublicIP(rawIP) {
+				return nil, fmt.Errorf("%w: %s resolved to %s", errBlockedIP, host, rawIP)
 			}
 		}
 		var firstErr error
@@ -297,8 +305,10 @@ func isPublicIP(raw netip.Addr) bool {
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
 		return false
 	}
-	if cgnatPrefix.Contains(ip) || benchmarkPrefix.Contains(ip) || nat64WellKnown.Contains(ip) || nat64Local.Contains(ip) || discardV6.Contains(ip) {
-		return false
+	for _, pfx := range blockedIPPrefixes {
+		if pfx.Contains(ip) {
+			return false
+		}
 	}
 	return true
 }

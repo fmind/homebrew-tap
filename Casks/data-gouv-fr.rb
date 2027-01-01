@@ -33,8 +33,8 @@ cask "data-gouv-fr" do
 
   binary "data-gouv-fr"
   bash_completion "completions/data-gouv-fr.bash"
-  zsh_completion "completions/data-gouv-fr.zsh"
   fish_completion "completions/data-gouv-fr.fish"
+  zsh_completion "completions/data-gouv-fr.zsh"
 
   zap :not_required
 end

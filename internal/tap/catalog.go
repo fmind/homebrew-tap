@@ -143,10 +143,14 @@ func GitBlobSHA1(data []byte) string {
 
 // LoadCatalog loads and validates catalog.json from rootFS.
 func LoadCatalog(rootFS *os.Root) (Catalog, error) {
-	data, err := readRegularFileBounded(rootFS, "catalog.json", maxMetadataBytes)
+	data, err := readRegularFileBounded(rootFS, "catalog.json")
 	if err != nil {
 		return nil, fmt.Errorf("read catalog.json: %w", err)
 	}
+	return parseCatalogBytes(data)
+}
+
+func parseCatalogBytes(data []byte) (Catalog, error) {
 	var cat Catalog
 	if err := json.Unmarshal(data, &cat, json.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("decode catalog.json: %w", err)
@@ -188,8 +192,8 @@ func RenderCask(tool string, spec ToolSpec, version string, hashes TargetHashes)
 
   binary "%s"
   bash_completion "completions/%s.bash"
-  zsh_completion "completions/%s.zsh"
   fish_completion "completions/%s.fish"
+  zsh_completion "completions/%s.zsh"
 
   zap :not_required
 end
@@ -290,7 +294,7 @@ func archiveURL(baseURL, repo, tool, version, target string) string {
 	return fmt.Sprintf("%s/%s/releases/download/v%s/%s_%s_%s.tar.gz", base, repo, version, tool, version, target)
 }
 
-func readRegularFileBounded(rootFS *os.Root, rel string, limit int64) ([]byte, error) {
+func readRegularFileBounded(rootFS *os.Root, rel string) ([]byte, error) {
 	info, err := rootFS.Lstat(rel)
 	if err != nil {
 		return nil, err
@@ -303,12 +307,12 @@ func readRegularFileBounded(rootFS *os.Root, rel string, limit int64) ([]byte, e
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	data, err := io.ReadAll(io.LimitReader(f, maxMetadataBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s exceeds %d byte limit", rel, limit)
+	if int64(len(data)) > maxMetadataBytes {
+		return nil, fmt.Errorf("%s exceeds %d byte limit", rel, maxMetadataBytes)
 	}
 	return data, nil
 }

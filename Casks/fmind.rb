@@ -33,8 +33,8 @@ cask "fmind" do
 
   binary "fmind"
   bash_completion "completions/fmind.bash"
-  zsh_completion "completions/fmind.zsh"
   fish_completion "completions/fmind.fish"
+  zsh_completion "completions/fmind.zsh"
 
   zap :not_required
 end

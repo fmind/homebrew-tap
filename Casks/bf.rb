@@ -33,8 +33,8 @@ cask "bf" do
 
   binary "bf"
   bash_completion "completions/bf.bash"
-  zsh_completion "completions/bf.zsh"
   fish_completion "completions/bf.fish"
+  zsh_completion "completions/bf.zsh"
 
   zap :not_required
 end

@@ -201,6 +201,15 @@ on:
           - alpha
           - beta
 `)
+	mustWrite(t, filepath.Join(dir, "README.md"), `# Fixture Tap
+
+## Available tools
+
+| Cask    | Repository                                        | Description    |
+| :------ | :------------------------------------------------ | :------------- |
+| `+"`alpha`"+` | [fmind/alpha](https://github.com/fmind/alpha)     | Alpha CLI tool |
+| `+"`beta`"+`  | [fmind/beta](https://github.com/fmind/beta)       | Beta CLI tool  |
+`)
 	return dir
 }
 
@@ -219,6 +228,62 @@ func TestValidateLiveRepo(t *testing.T) {
 	if err := tap.ValidateRepo(t.Context(), filepath.Join("..", "..")); err != nil {
 		t.Fatalf("ValidateRepo(live) failed: %v", err)
 	}
+}
+
+func TestValidateRubyCheck(t *testing.T) {
+	dir := writeValidFixtureRepo(t)
+
+	t.Run("CI=true without ruby fails closed", func(t *testing.T) {
+		t.Setenv("CI", "true")
+		t.Setenv("PATH", t.TempDir())
+		err := tap.ValidateRepo(t.Context(), dir)
+		if err == nil || !strings.Contains(err.Error(), "ruby is required in CI") {
+			t.Fatalf("ValidateRepo error = %v, want ruby required in CI", err)
+		}
+	})
+
+	t.Run("stub ruby validates piped stdin without file path args", func(t *testing.T) {
+		binDir := t.TempDir()
+		stubPath := filepath.Join(binDir, "ruby")
+		script := "#!/bin/sh\n" +
+			"if [ \"$#\" -ne 1 ] || [ \"$1\" != \"-c\" ]; then\n" +
+			"  echo \"unexpected args: $*\" >&2\n" +
+			"  exit 2\n" +
+			"fi\n" +
+			"found=0\n" +
+			"while IFS= read -r line; do\n" +
+			"  case \"$line\" in\n" +
+			"    *'cask \"'*) found=1 ;;\n" +
+			"  esac\n" +
+			"done\n" +
+			"if [ \"$found\" -ne 1 ]; then\n" +
+			"  echo \"missing cask stdin\" >&2\n" +
+			"  exit 3\n" +
+			"fi\n"
+		if err := os.WriteFile(stubPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CI", "true")
+		t.Setenv("PATH", binDir)
+		if err := tap.ValidateRepo(t.Context(), dir); err != nil {
+			t.Fatalf("ValidateRepo with stub ruby failed: %v", err)
+		}
+	})
+
+	t.Run("stub ruby syntax failure surfaces stderr", func(t *testing.T) {
+		binDir := t.TempDir()
+		stubPath := filepath.Join(binDir, "ruby")
+		script := "#!/bin/sh\necho 'syntax error on stdin' >&2\nexit 1\n"
+		if err := os.WriteFile(stubPath, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("CI", "true")
+		t.Setenv("PATH", binDir)
+		err := tap.ValidateRepo(t.Context(), dir)
+		if err == nil || !strings.Contains(err.Error(), "ruby syntax check failed") || !strings.Contains(err.Error(), "syntax error on stdin") {
+			t.Fatalf("ValidateRepo error = %v, want ruby syntax error", err)
+		}
+	})
 }
 
 func TestValidateRepoCases(t *testing.T) {
@@ -370,6 +435,46 @@ on:
 				mustWrite(t, filepath.Join(dir, "catalog.json"), `{}`)
 			},
 			wantErr: "at least one tool",
+		},
+		{
+			name: "missing README table rejected",
+			mutate: func(t *testing.T, dir string) {
+				t.Helper()
+				mustWrite(t, filepath.Join(dir, "README.md"), "# Fixture Tap\n")
+			},
+			wantErr: "missing Available tools table",
+		},
+		{
+			name: "README description drift rejected",
+			mutate: func(t *testing.T, dir string) {
+				t.Helper()
+				mustWrite(t, filepath.Join(dir, "README.md"), `# Fixture Tap
+
+## Available tools
+
+| Cask | Repository | Description |
+| :--- | :--------- | :---------- |
+| `+"`alpha`"+` | [fmind/alpha](https://github.com/fmind/alpha) | Stale description |
+| `+"`beta`"+` | [fmind/beta](https://github.com/fmind/beta) | Beta CLI tool |
+`)
+			},
+			wantErr: "Available tools table does not match catalog.json",
+		},
+		{
+			name: "README unsorted rows rejected",
+			mutate: func(t *testing.T, dir string) {
+				t.Helper()
+				mustWrite(t, filepath.Join(dir, "README.md"), `# Fixture Tap
+
+## Available tools
+
+| Cask | Repository | Description |
+| :--- | :--------- | :---------- |
+| `+"`beta`"+` | [fmind/beta](https://github.com/fmind/beta) | Beta CLI tool |
+| `+"`alpha`"+` | [fmind/alpha](https://github.com/fmind/alpha) | Alpha CLI tool |
+`)
+			},
+			wantErr: "Available tools table does not match catalog.json",
 		},
 	}
 
@@ -770,6 +875,46 @@ func TestVerifySecurityRefusals(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts Linux PIE ET_DYN with ELFOSABI_LINUX", func(t *testing.T) {
+		t.Parallel()
+		pieArm := makeMinimalELF(elf.EM_AARCH64, 11)
+		pieArm[7] = byte(elf.ELFOSABI_LINUX)
+		binary.LittleEndian.PutUint16(pieArm[16:18], uint16(elf.ET_DYN))
+
+		pieAmd := makeMinimalELF(elf.EM_X86_64, 12)
+		pieAmd[7] = byte(elf.ELFOSABI_LINUX)
+		binary.LittleEndian.PutUint16(pieAmd[16:18], uint16(elf.ET_DYN))
+
+		m := makeAllFourTarballs(t)
+		m["linux_arm64"] = makeTarGzBytes(t, validAlphaEntries(pieArm))
+		m["linux_amd64"] = makeTarGzBytes(t, validAlphaEntries(pieAmd))
+		srv := serveMap(t, m)
+		if _, err := tap.Verify(t.Context(), tap.VerifyOptions{
+			Root: dir, Tool: "alpha", Ref: tap.RequiredRef,
+			ReleaseBaseURL: srv.URL, HTTPClient: srv.Client(), Runner: runnerFor(m), Sleep: noSleep,
+		}); err != nil {
+			t.Fatalf("expected ET_DYN/ELFOSABI_LINUX to be accepted, got %v", err)
+		}
+	})
+
+	t.Run("refuses tar exceeding max entry limit", func(t *testing.T) {
+		t.Parallel()
+		entries := validAlphaEntries(makeMinimalMachO(macho.CpuArm64, 1))
+		for i := range 253 {
+			entries = append(entries, tarEntrySpec{name: fmt.Sprintf("extra/file-%03d.txt", i), body: []byte("x")})
+		}
+		m := makeAllFourTarballs(t)
+		m["darwin_arm64"] = makeTarGzBytes(t, entries)
+		srv := serveMap(t, m)
+		_, err := tap.Verify(t.Context(), tap.VerifyOptions{
+			Root: dir, Tool: "alpha", Ref: tap.RequiredRef,
+			ReleaseBaseURL: srv.URL, HTTPClient: srv.Client(), Runner: runnerFor(m), Sleep: noSleep,
+		})
+		if err == nil || !strings.Contains(err.Error(), "entry limit") {
+			t.Fatalf("expected entry limit error, got %v", err)
+		}
+	})
+
 	tarCases := []struct {
 		name    string
 		entries []tarEntrySpec
@@ -841,6 +986,16 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 	t.Parallel()
 
 	dir := writeValidFixtureRepo(t)
+	catBytes, err := os.ReadFile(filepath.Join(dir, "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catB64 := wrapBase64(catBytes)
+	catSHA := tap.GitBlobSHA1(catBytes)
+	isCatalogGet := func(call fakeCall) bool {
+		return !slices.Contains(call.args, "PUT") && len(call.args) > 0 && strings.Contains(call.args[len(call.args)-1], "contents/catalog.json")
+	}
+
 	alphaSpec := tap.ToolSpec{Repo: "fmind/alpha", Homepage: "https://example.com/alpha", Description: "Alpha CLI tool"}
 	v1Bytes, err := tap.RenderCask("alpha", alphaSpec, "1.2.3", validHashes)
 	if err != nil {
@@ -858,6 +1013,9 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		t.Parallel()
 		runner := &fakeRunner{
 			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				if slices.Contains(call.args, "PUT") {
 					t.Fatal("unexpected PUT on no-op")
 				}
@@ -882,7 +1040,10 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 			t.Fatal(err)
 		}
 		runner := &fakeRunner{
-			handler: func(_ fakeCall) ([]byte, []byte, error) {
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				return fmt.Appendf(nil, `{"sha":"oldsha","content":%q}`, wrapBase64(v10Bytes)), nil, nil
 			},
 		}
@@ -899,7 +1060,10 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 	t.Run("refuses same-version hash replacement", func(t *testing.T) {
 		t.Parallel()
 		runner := &fakeRunner{
-			handler: func(_ fakeCall) ([]byte, []byte, error) {
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				return fmt.Appendf(nil, `{"sha":"otherblob","content":%q}`, v1B64), nil, nil
 			},
 		}
@@ -913,11 +1077,111 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("refuses commit when tool removed from catalog.json on main", func(t *testing.T) {
+		t.Parallel()
+		onlyBeta := []byte(`{"beta":{"repo":"fmind/beta","homepage":"https://example.com/beta","description":"Beta CLI tool"}}`)
+		runner := &fakeRunner{
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":"newcat","content":%q}`, wrapBase64(onlyBeta)), nil, nil
+				}
+				if slices.Contains(call.args, "PUT") {
+					t.Fatal("unexpected PUT when tool removed from live catalog.json")
+				}
+				return nil, []byte("gh: Not Found (HTTP 404)"), errors.New("exit 1")
+			},
+		}
+		_, cerr := tap.Commit(t.Context(), tap.CommitOptions{
+			Root: dir, Repo: "fmind/homebrew-tap", Tool: "alpha",
+			Tag: "v2.0.0", Version: "2.0.0", Hashes: altHashes,
+			Ref: tap.RequiredRef, Runner: runner, Sleep: noSleep,
+		})
+		if cerr == nil || !strings.Contains(cerr.Error(), "catalog.json on main") {
+			t.Fatalf("expected live catalog refusal, got %v", cerr)
+		}
+	})
+
+	t.Run("refuses commit when tool spec changed in catalog.json on main", func(t *testing.T) {
+		t.Parallel()
+		changedAlpha := []byte(`{"alpha":{"repo":"fmind/alpha","homepage":"https://example.com/alpha","description":"Updated desc"}}`)
+		runner := &fakeRunner{
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":"newcat","content":%q}`, wrapBase64(changedAlpha)), nil, nil
+				}
+				if slices.Contains(call.args, "PUT") {
+					t.Fatal("unexpected PUT when tool spec changed in live catalog.json")
+				}
+				return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, v1SHA, v1B64), nil, nil
+			},
+		}
+		_, cerr := tap.Commit(t.Context(), tap.CommitOptions{
+			Root: dir, Repo: "fmind/homebrew-tap", Tool: "alpha",
+			Tag: "v2.0.0", Version: "2.0.0", Hashes: altHashes,
+			Ref: tap.RequiredRef, Runner: runner, Sleep: noSleep,
+		})
+		if cerr == nil || !strings.Contains(cerr.Error(), "catalog.json on main") {
+			t.Fatalf("expected live catalog spec drift refusal, got %v", cerr)
+		}
+	})
+
+	t.Run("refuses commit when catalog.json missing on main", func(t *testing.T) {
+		t.Parallel()
+		runner := &fakeRunner{
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return nil, []byte("gh: Not Found (HTTP 404)"), errors.New("exit 1")
+				}
+				t.Fatalf("unexpected call after missing catalog.json: %v", call.args)
+				return nil, nil, nil
+			},
+		}
+		_, cerr := tap.Commit(t.Context(), tap.CommitOptions{
+			Root: dir, Repo: "fmind/homebrew-tap", Tool: "alpha",
+			Tag: "v2.0.0", Version: "2.0.0", Hashes: altHashes,
+			Ref: tap.RequiredRef, Runner: runner, Sleep: noSleep,
+		})
+		if cerr == nil || !strings.Contains(cerr.Error(), "catalog.json") {
+			t.Fatalf("expected missing catalog.json error, got %v", cerr)
+		}
+	})
+
+	t.Run("allows commit when unrelated tool added to catalog.json on main", func(t *testing.T) {
+		t.Parallel()
+		withGamma := []byte(`{
+  "alpha": {"repo":"fmind/alpha","homepage":"https://example.com/alpha","description":"Alpha CLI tool"},
+  "beta": {"repo":"fmind/beta","homepage":"https://example.com/beta","description":"Beta CLI tool"},
+  "gamma": {"repo":"fmind/gamma","homepage":"https://example.com/gamma","description":"Gamma CLI tool"}
+}`)
+		runner := &fakeRunner{
+			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":"newcat","content":%q}`, wrapBase64(withGamma)), nil, nil
+				}
+				if slices.Contains(call.args, "PUT") {
+					return []byte(`{"commit":{"sha":"sha789"}}`), nil, nil
+				}
+				return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, v1SHA, v1B64), nil, nil
+			},
+		}
+		sha, cerr := tap.Commit(t.Context(), tap.CommitOptions{
+			Root: dir, Repo: "fmind/homebrew-tap", Tool: "alpha",
+			Tag: "v2.0.0", Version: "2.0.0", Hashes: altHashes,
+			Ref: tap.RequiredRef, Runner: runner, Sleep: noSleep, Stdout: io.Discard,
+		})
+		if cerr != nil || sha != "sha789" {
+			t.Fatalf("Commit with unrelated catalog addition failed: sha=%q err=%v", sha, cerr)
+		}
+	})
+
 	t.Run("creates new file on 404 with canonical cask content", func(t *testing.T) {
 		t.Parallel()
 		var putBody map[string]string
 		runner := &fakeRunner{
 			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				if slices.Contains(call.args, "PUT") {
 					if uerr := json.Unmarshal(call.stdin, &putBody); uerr != nil {
 						t.Fatal(uerr)
@@ -941,9 +1205,10 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		if putBody["branch"] != "main" || putBody["message"] != "chore(alpha): update to v1.2.3" {
 			t.Fatalf("unexpected put body metadata: %v", putBody)
 		}
+		wantCatGET := []string{"api", "--", "repos/fmind/homebrew-tap/contents/catalog.json?ref=main"}
 		wantGET := []string{"api", "--", "repos/fmind/homebrew-tap/contents/Casks/alpha.rb?ref=main"}
 		wantPUT := []string{"api", "--method", "PUT", "--input", "-", "--", "repos/fmind/homebrew-tap/contents/Casks/alpha.rb"}
-		if len(runner.calls) != 2 || !slices.Equal(runner.calls[0].args, wantGET) || !slices.Equal(runner.calls[1].args, wantPUT) {
+		if len(runner.calls) != 3 || !slices.Equal(runner.calls[0].args, wantCatGET) || !slices.Equal(runner.calls[1].args, wantGET) || !slices.Equal(runner.calls[2].args, wantPUT) {
 			t.Fatalf("unexpected gh calls: %+v", runner.calls)
 		}
 		decoded, derr := base64.StdEncoding.DecodeString(putBody["content"])
@@ -968,6 +1233,9 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		}
 		always409 := &fakeRunner{
 			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				if slices.Contains(call.args, "PUT") {
 					return nil, []byte("gh: conflict (HTTP 409)"), errors.New("exit 1")
 				}
@@ -978,8 +1246,8 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 			Root: dir, Repo: "fmind/homebrew-tap", Tool: "alpha",
 			Tag: "v2.0.0", Version: "2.0.0", Hashes: altHashes,
 			Ref: tap.RequiredRef, Runner: always409, Sleep: noSleep,
-		}); cerr == nil || len(always409.calls) != 6 {
-			t.Fatalf("expected 3 GET+PUT attempts (6 calls) on persistent 409, got calls=%d err=%v", len(always409.calls), cerr)
+		}); cerr == nil || len(always409.calls) != 9 {
+			t.Fatalf("expected 3 catalog+cask GET+PUT attempts (9 calls) on persistent 409, got calls=%d err=%v", len(always409.calls), cerr)
 		}
 	})
 
@@ -990,6 +1258,9 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		var lastPutContent []byte
 		runner := &fakeRunner{
 			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				if slices.Contains(call.args, "PUT") {
 					var body map[string]string
 					if uerr := json.Unmarshal(call.stdin, &body); uerr != nil {
@@ -1031,6 +1302,9 @@ func TestCommitLifecycleAndGuards(t *testing.T) {
 		putTries := 0
 		runner := &fakeRunner{
 			handler: func(call fakeCall) ([]byte, []byte, error) {
+				if isCatalogGet(call) {
+					return fmt.Appendf(nil, `{"sha":%q,"content":%q}`, catSHA, catB64), nil, nil
+				}
 				if slices.Contains(call.args, "PUT") {
 					putTries++
 					return nil, []byte("gh: Unprocessable Entity (HTTP 422)"), errors.New("exit 1")

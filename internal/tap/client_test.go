@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -75,8 +76,9 @@ func TestIsPublicIP(t *testing.T) {
 	for _, blocked := range []string{
 		"127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1",
 		"169.254.169.254", "100.64.0.1", "198.18.0.1", "0.0.0.0",
+		"0.0.0.1", "192.0.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1", "240.0.0.1",
 		"::1", "fe80::1", "fe80::1%eth0", "fc00::1",
-		"::ffff:127.0.0.1", "64:ff9b::140.82.121.4", "100::1",
+		"::ffff:127.0.0.1", "64:ff9b::140.82.121.4", "100::1", "2001:db8::1",
 	} {
 		if isPublicIP(netip.MustParseAddr(blocked)) {
 			t.Errorf("isPublicIP(%s) = true, want false", blocked)
@@ -266,6 +268,36 @@ func TestDownloadBoundariesAndSSRFDialer(t *testing.T) {
 		t.Parallel()
 		if _, err := validateTarHeader(&tar.Header{Name: "alpha/", Typeflag: tar.TypeReg}, "a.tar.gz"); err == nil || !strings.Contains(err.Error(), "trailing slash") {
 			t.Fatalf("expected trailing slash error, got %v", err)
+		}
+	})
+}
+
+func TestBoundedReader(t *testing.T) {
+	t.Parallel()
+
+	t.Run("allows exact byte limit", func(t *testing.T) {
+		t.Parallel()
+		r := &boundedReader{r: strings.NewReader("abcde"), remaining: 5, limit: 5}
+		got, err := io.ReadAll(r)
+		if err != nil || string(got) != "abcde" {
+			t.Fatalf("ReadAll = %q, %v; want %q, nil", string(got), err, "abcde")
+		}
+	})
+
+	t.Run("rejects stream exceeding limit by one byte", func(t *testing.T) {
+		t.Parallel()
+		r := &boundedReader{r: strings.NewReader("abcdef"), remaining: 5, limit: 5}
+		buf := make([]byte, 3)
+		n, err := r.Read(buf)
+		if err != nil || n != 3 || string(buf[:n]) != "abc" {
+			t.Fatalf("first Read = %d, %v", n, err)
+		}
+		n, err = r.Read(buf)
+		if err != nil || n != 2 || string(buf[:n]) != "de" {
+			t.Fatalf("second Read = %d, %v", n, err)
+		}
+		if _, err = r.Read(buf); err == nil || !strings.Contains(err.Error(), "exceeds 5 byte limit") {
+			t.Fatalf("third Read err = %v, want exceeds 5 byte limit", err)
 		}
 	})
 }

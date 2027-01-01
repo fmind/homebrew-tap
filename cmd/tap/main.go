@@ -155,7 +155,7 @@ func printUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "usage: tap <command> [flags]")
 	_, _ = fmt.Fprintln(w, "")
 	_, _ = fmt.Fprintln(w, "commands:")
-	_, _ = fmt.Fprintln(w, "  validate  Validate catalog.json, Casks/ definitions, and update.yml options")
+	_, _ = fmt.Fprintln(w, "  validate  Validate catalog.json, Casks/ definitions, update.yml options, and README.md")
 	_, _ = fmt.Fprintln(w, "  verify    Verify latest published release tarballs, SLSA attestations, and binary arches")
 	_, _ = fmt.Fprintln(w, "  commit    Build, validate, and commit a verified cask via GitHub Contents API")
 }

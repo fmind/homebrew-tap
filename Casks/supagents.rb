@@ -33,8 +33,8 @@ cask "supagents" do
 
   binary "supagents"
   bash_completion "completions/supagents.bash"
-  zsh_completion "completions/supagents.zsh"
   fish_completion "completions/supagents.fish"
+  zsh_completion "completions/supagents.zsh"
 
   zap :not_required
 end

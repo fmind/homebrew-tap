@@ -1,18 +1,18 @@
 package tap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 )
 
-// ValidateRepo validates catalog.json, all Casks/ files, Ruby syntax when available, and update.yml tool options.
+// ValidateRepo validates catalog.json, all Casks/ files, Ruby syntax when available, update.yml tool options, and README.md.
 func ValidateRepo(ctx context.Context, root string) error {
 	rootFS, err := os.OpenRoot(root)
 	if err != nil {
@@ -28,10 +28,13 @@ func ValidateRepo(ctx context.Context, root string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateCasksDir(ctx, root, rootFS, cat); err != nil {
+	if err := validateCasksDir(ctx, rootFS, cat); err != nil {
 		return err
 	}
-	return validateWorkflowOptions(rootFS, cat)
+	if err := validateWorkflowOptions(rootFS, cat); err != nil {
+		return err
+	}
+	return validateREADME(rootFS, cat)
 }
 
 func validateRootEntries(rootFS *os.Root) error {
@@ -59,7 +62,7 @@ func validateRootEntries(rootFS *os.Root) error {
 	return nil
 }
 
-func validateCasksDir(ctx context.Context, root string, rootFS *os.Root, cat Catalog) error {
+func validateCasksDir(ctx context.Context, rootFS *os.Root, cat Catalog) error {
 	info, err := rootFS.Lstat("Casks")
 	if err != nil {
 		return fmt.Errorf("stat Casks: %w", err)
@@ -109,7 +112,7 @@ func validateCasksDir(ctx context.Context, root string, rootFS *os.Root, cat Cat
 
 	for _, tool := range slices.Sorted(maps.Keys(cat)) {
 		rel := "Casks/" + tool + ".rb"
-		data, rerr := readRegularFileBounded(rootFS, rel, maxMetadataBytes)
+		data, rerr := readRegularFileBounded(rootFS, rel)
 		if rerr != nil {
 			return fmt.Errorf("read %s: %w", rel, rerr)
 		}
@@ -117,8 +120,8 @@ func validateCasksDir(ctx context.Context, root string, rootFS *os.Root, cat Cat
 			return fmt.Errorf("%s: %w", rel, verr)
 		}
 		if rubyErr == nil {
-			absPath := filepath.Join(root, "Casks", tool+".rb")
-			cmd := exec.CommandContext(ctx, rubyPath, "-c", "--", absPath) //nolint:gosec // Fixed ruby interpreter from LookPath syntax-checking validated cask file.
+			cmd := exec.CommandContext(ctx, rubyPath, "-c") //nolint:gosec // Fixed ruby interpreter from LookPath syntax-checking validated cask bytes via stdin.
+			cmd.Stdin = bytes.NewReader(data)
 			if out, cerr := cmd.CombinedOutput(); cerr != nil {
 				return fmt.Errorf("ruby syntax check failed for %s: %w: %s", rel, cerr, strings.TrimSpace(string(out)))
 			}
@@ -129,7 +132,7 @@ func validateCasksDir(ctx context.Context, root string, rootFS *os.Root, cat Cat
 
 func validateWorkflowOptions(rootFS *os.Root, cat Catalog) error {
 	const wfPath = ".github/workflows/update.yml"
-	data, err := readRegularFileBounded(rootFS, wfPath, maxMetadataBytes)
+	data, err := readRegularFileBounded(rootFS, wfPath)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", wfPath, err)
 	}
@@ -142,6 +145,134 @@ func validateWorkflowOptions(rootFS *os.Root, cat Catalog) error {
 		return fmt.Errorf("%s inputs.tool.options %v do not match catalog tools %v", wfPath, opts, want)
 	}
 	return nil
+}
+
+type readmeRow struct {
+	tool        string
+	repo        string
+	description string
+}
+
+func validateREADME(rootFS *os.Root, cat Catalog) error {
+	const readmePath = "README.md"
+	data, err := readRegularFileBounded(rootFS, readmePath)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", readmePath, err)
+	}
+	rows, err := parseAvailableToolsTable(string(data))
+	if err != nil {
+		return fmt.Errorf("%s: %w", readmePath, err)
+	}
+	tools := slices.Sorted(maps.Keys(cat))
+	want := make([]readmeRow, 0, len(tools))
+	for _, tool := range tools {
+		spec := cat[tool]
+		want = append(want, readmeRow{
+			tool:        tool,
+			repo:        spec.Repo,
+			description: spec.Description,
+		})
+	}
+	if !slices.Equal(rows, want) {
+		return fmt.Errorf("%s Available tools table does not match catalog.json (got %d rows, want %d sorted catalog rows)", readmePath, len(rows), len(want))
+	}
+	return nil
+}
+
+func parseAvailableToolsTable(content string) ([]readmeRow, error) {
+	inSection := false
+	headerSeen := false
+	sepSeen := false
+	var rows []readmeRow
+	for raw := range strings.SplitSeq(content, "\n") {
+		line := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if !inSection {
+			if line == "## Available tools" {
+				inSection = true
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if !strings.HasPrefix(line, "|") {
+			if sepSeen {
+				break
+			}
+			continue
+		}
+		cells, ok := splitMarkdownTableRow(line)
+		if !ok || len(cells) != 3 {
+			return nil, fmt.Errorf("invalid Available tools table row %q", line)
+		}
+		if !headerSeen {
+			if cells[0] != "Cask" || cells[1] != "Repository" || cells[2] != "Description" {
+				return nil, fmt.Errorf("unexpected Available tools table header %v", cells)
+			}
+			headerSeen = true
+			continue
+		}
+		if !sepSeen {
+			sepSeen = true
+			continue
+		}
+		row, err := parseREADMEToolRow(cells)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
+	}
+	if !inSection || !sepSeen || len(rows) == 0 {
+		return nil, errors.New("missing Available tools table")
+	}
+	return rows, nil
+}
+
+func splitMarkdownTableRow(line string) ([]string, bool) {
+	if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") || len(line) < 2 {
+		return nil, false
+	}
+	parts := strings.Split(line[1:len(line)-1], "|")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts, true
+}
+
+func parseREADMEToolRow(cells []string) (readmeRow, error) {
+	tool := strings.TrimPrefix(cells[0], "`")
+	tool, ok := strings.CutSuffix(tool, "`")
+	if !ok || tool == "" || !strings.HasPrefix(cells[0], "`") {
+		return readmeRow{}, fmt.Errorf("expected backtick-wrapped tool name, got %q", cells[0])
+	}
+	repo, ok := parseGitHubRepoLink(cells[1])
+	if !ok {
+		return readmeRow{}, fmt.Errorf("expected GitHub repo link for %q, got %q", tool, cells[1])
+	}
+	return readmeRow{
+		tool:        tool,
+		repo:        repo,
+		description: cells[2],
+	}, nil
+}
+
+func parseGitHubRepoLink(cell string) (string, bool) {
+	inner, ok := strings.CutPrefix(cell, "[")
+	if !ok {
+		return "", false
+	}
+	label, rest, ok := strings.Cut(inner, "](")
+	if !ok {
+		return "", false
+	}
+	linkURL, ok := strings.CutSuffix(rest, ")")
+	if !ok || label == "" {
+		return "", false
+	}
+	if linkURL != "https://github.com/"+label {
+		return "", false
+	}
+	return label, true
 }
 
 type yamlFrame struct {
