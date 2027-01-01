@@ -1,10 +1,10 @@
-# fmind/homebrew-tap
+# Fmind / Homebrew Tap
 
 [![CI](https://github.com/fmind/homebrew-tap/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/fmind/homebrew-tap/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-174EA6)](LICENSE)
 
 [Homebrew](https://brew.sh/) tap for [fmind](https://www.fmind.dev/) command-line tools on macOS and Linux (`arm64` and `amd64`).
 
-Windows users can install `data-gouv-fr`, `fmind`, and `supagents` through the [fmind Scoop bucket](https://github.com/fmind/scoop-bucket) (`bf` supports macOS and Linux only).
+Windows users can install cross-platform tools through the [fmind Scoop bucket](https://github.com/fmind/scoop-bucket).
 
 ## Available tools
 
@@ -17,18 +17,17 @@ Windows users can install `data-gouv-fr`, `fmind`, and `supagents` through the [
 
 ## Install
 
-Requires Homebrew 7.0.11 or later (`zap :not_required` cask syntax). Check your version with `brew --version`, and run `brew update` first if you disable auto-updates.
+Requires Homebrew 7.0.11 or later (`zap :not_required` cask syntax).
+
+Check your version with `brew --version`, and run `brew update` first if you disable auto-updates.
 
 ```bash
-brew install fmind/tap/bf
-brew install fmind/tap/data-gouv-fr
-brew install fmind/tap/fmind
-brew install fmind/tap/supagents
+brew install fmind/tap/<tool>
 ```
 
 Each cask installs the binary together with `bash`, `zsh`, and `fish` completions.
 
-Confirm the install with `bf --version`, `data-gouv-fr --version`, `fmind --version`, or `supagents --version`.
+Confirm the install with `<tool> --version`.
 
 > **macOS note**: Binaries are standalone Go executables and not Apple-notarized.
 >
@@ -62,24 +61,12 @@ Issues are disabled on this repository. Open tool issues and feature pull reques
 
 Every release archive ships with a GitHub SLSA build provenance attestation.
 
-Fetch the archive before installing (`brew fetch --cask fmind/tap/<tool>`), check the cask version with `brew info --cask fmind/tap/<tool>`, and verify the cached archive with the [GitHub CLI](https://cli.github.com/):
+Fetch the archive before installing (`brew fetch --cask fmind/tap/<tool>`), check the cask version with `brew info --cask fmind/tap/<tool>`, and verify the cached archive with the [GitHub CLI](https://cli.github.com/) using the matching `<owner>/<repo>` from [Available tools](#available-tools):
 
 ```bash
-gh attestation verify "$(brew --cache --cask fmind/tap/bf)" \
-  --repo fmind/brain-framework --deny-self-hosted-runners \
-  --signer-workflow fmind/brain-framework/.github/workflows/cd.yml --source-ref refs/tags/v<version>
-
-gh attestation verify "$(brew --cache --cask fmind/tap/data-gouv-fr)" \
-  --repo fmind/data-gouv-fr-uai --deny-self-hosted-runners \
-  --signer-workflow fmind/data-gouv-fr-uai/.github/workflows/cd.yml --source-ref refs/tags/v<version>
-
-gh attestation verify "$(brew --cache --cask fmind/tap/fmind)" \
-  --repo fmind/cli --deny-self-hosted-runners \
-  --signer-workflow fmind/cli/.github/workflows/cd.yml --source-ref refs/tags/v<version>
-
-gh attestation verify "$(brew --cache --cask fmind/tap/supagents)" \
-  --repo fmind/supagents --deny-self-hosted-runners \
-  --signer-workflow fmind/supagents/.github/workflows/cd.yml --source-ref refs/tags/v<version>
+gh attestation verify "$(brew --cache --cask fmind/tap/<tool>)" \
+  --repo <owner>/<repo> --deny-self-hosted-runners \
+  --signer-workflow <owner>/<repo>/.github/workflows/cd.yml --source-ref refs/tags/v<version>
 ```
 
 Install the verified version without pulling newer tap metadata using `HOMEBREW_NO_AUTO_UPDATE=1 brew install fmind/tap/<tool>`.
