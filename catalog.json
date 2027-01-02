@@ -18,5 +18,10 @@
     "repo": "fmind/supagents",
     "homepage": "https://github.com/fmind/supagents",
     "description": "Compile shared Markdown subagent roles across AI coding tools"
+  },
+  "theme": {
+    "repo": "fmind/theme",
+    "homepage": "https://github.com/fmind/theme",
+    "description": "Embed, sync, audit, and export Fmind design system assets"
   }
 }

@@ -14,6 +14,7 @@ Windows users can install cross-platform tools through the [fmind Scoop bucket](
 | `data-gouv-fr` | [fmind/data-gouv-fr-uai](https://github.com/fmind/data-gouv-fr-uai) | Search, query, and download French open datasets from data.gouv.fr            |
 | `fmind`        | [fmind/cli](https://github.com/fmind/cli)                           | Read Médéric Hurier's portfolio and daily tech news, or bridge its MCP server |
 | `supagents`    | [fmind/supagents](https://github.com/fmind/supagents)               | Compile shared Markdown subagent roles across AI coding tools                 |
+| `theme`        | [fmind/theme](https://github.com/fmind/theme)                       | Embed, sync, audit, and export Fmind design system assets                     |
 
 ## Install
 
